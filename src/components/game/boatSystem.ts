@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { Boat, TourWaypoint, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
+import { drawGlowSprite } from './glowSprite';
 import {
   BOAT_COLORS,
   BOAT_MIN_ZOOM,
@@ -475,41 +476,32 @@ export function useBoatSystem(
       ctx.closePath();
       ctx.fill();
       
-      // Navigation lights at night (visualHour >= 20 || visualHour < 6)
+      // Navigation lights at night (cached radial glow sprites instead of expensive shadowBlur)
       const isNight = visualHour >= 20 || visualHour < 6;
       if (isNight) {
+        if (!isMobile) {
+          drawGlowSprite(ctx, 2, -9, 6.5, 255, 255, 204, 0.85);
+          drawGlowSprite(ctx, -6, 2, 4.5, 255, 45, 45, 0.75);
+          drawGlowSprite(ctx, -6, -2, 4.5, 45, 255, 65, 0.75);
+        }
+
         // White masthead light at top of mast (always on)
         ctx.fillStyle = '#ffffff';
-        // PERF: Skip shadowBlur on mobile - very expensive
-        if (!isMobile) {
-          ctx.shadowColor = '#ffffcc';
-          ctx.shadowBlur = 12;
-        }
         ctx.beginPath();
         ctx.arc(2, -9, isMobile ? 1.2 : 0.8, 0, Math.PI * 2);
         ctx.fill();
         
         // Red port light (left side)
         ctx.fillStyle = '#ff3333';
-        if (!isMobile) {
-          ctx.shadowColor = '#ff0000';
-          ctx.shadowBlur = 8;
-        }
         ctx.beginPath();
         ctx.arc(-6, 2, isMobile ? 1 : 0.6, 0, Math.PI * 2);
         ctx.fill();
         
         // Green starboard light (right side)
         ctx.fillStyle = '#33ff33';
-        if (!isMobile) {
-          ctx.shadowColor = '#00ff00';
-          ctx.shadowBlur = 8;
-        }
         ctx.beginPath();
         ctx.arc(-6, -2, isMobile ? 1 : 0.6, 0, Math.PI * 2);
         ctx.fill();
-        
-        ctx.shadowBlur = 0;
       }
       
       ctx.restore();

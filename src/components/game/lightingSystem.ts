@@ -9,6 +9,98 @@ import {
 import { gridToScreen } from './utils';
 
 // ============================================================================
+// CACHED GLOW SPRITES (avoids creating hundreds of RadialGradients per frame)
+// ============================================================================
+
+const glowSpriteCache = new Map<string, HTMLCanvasElement>();
+
+function getGlowSprite(
+  key: string,
+  size: number,
+  stops: ReadonlyArray<[number, string]>
+): HTMLCanvasElement | null {
+  const cached = glowSpriteCache.get(key);
+  if (cached) return cached;
+
+  if (typeof document === 'undefined') return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const gctx = canvas.getContext('2d');
+  if (!gctx) return null;
+
+  const half = size / 2;
+  const gradient = gctx.createRadialGradient(half, half, 0, half, half, half);
+  for (const [offset, color] of stops) {
+    gradient.addColorStop(offset, color);
+  }
+  gctx.fillStyle = gradient;
+  gctx.fillRect(0, 0, size, size);
+
+  glowSpriteCache.set(key, canvas);
+  return canvas;
+}
+
+const WHITE_CUTOUT_ROAD_STOPS: ReadonlyArray<[number, string]> = [
+  [0, 'rgba(255, 255, 255, 0.75)'],
+  [0.4, 'rgba(255, 255, 255, 0.4)'],
+  [1, 'rgba(255, 255, 255, 0)'],
+];
+
+const WHITE_CUTOUT_WINDOW_STOPS: ReadonlyArray<[number, string]> = [
+  [0, 'rgba(255, 255, 255, 1)'],
+  [0.5, 'rgba(255, 255, 255, 0.4)'],
+  [1, 'rgba(255, 255, 255, 0)'],
+];
+
+const WHITE_CUTOUT_GROUND_STOPS: ReadonlyArray<[number, string]> = [
+  [0, 'rgba(255, 255, 255, 1)'],
+  [1, 'rgba(255, 255, 255, 0)'],
+];
+
+const ROAD_WARM_GLOW_STOPS: ReadonlyArray<[number, string]> = [
+  [0, 'rgba(255, 214, 138, 0.34)'],
+  [0.5, 'rgba(255, 190, 96, 0.16)'],
+  [1, 'rgba(255, 175, 80, 0)'],
+];
+
+const SPECIAL_GLOW_CONFIG: Record<string, { radius: number; stops: ReadonlyArray<[number, string]> }> = {
+  hospital: {
+    radius: 26,
+    stops: [
+      [0, 'rgba(255, 80, 80, 0.55)'],
+      [0.5, 'rgba(255, 80, 80, 0.25)'],
+      [1, 'rgba(255, 80, 80, 0)'],
+    ],
+  },
+  fire_station: {
+    radius: 23,
+    stops: [
+      [0, 'rgba(255, 110, 50, 0.55)'],
+      [0.5, 'rgba(255, 110, 50, 0.25)'],
+      [1, 'rgba(255, 110, 50, 0)'],
+    ],
+  },
+  police_station: {
+    radius: 23,
+    stops: [
+      [0, 'rgba(65, 148, 255, 0.55)'],
+      [0.5, 'rgba(65, 148, 255, 0.25)'],
+      [1, 'rgba(65, 148, 255, 0)'],
+    ],
+  },
+  power_plant: {
+    radius: 32,
+    stops: [
+      [0, 'rgba(255, 205, 58, 0.55)'],
+      [0.5, 'rgba(255, 205, 58, 0.25)'],
+      [1, 'rgba(255, 205, 58, 0)'],
+    ],
+  },
+};
+
+// ============================================================================
 // LIGHTING UTILITY FUNCTIONS
 // ============================================================================
 
@@ -26,27 +118,32 @@ export function getDarkness(hour: number): number {
 
 /**
  * Get ambient color based on time of day
+ * Features a smooth warm golden-hour tint during dawn (5-7) and dusk (18-20)
  * Returns RGB values for the ambient lighting overlay
  */
 export function getAmbientColor(hour: number): { r: number; g: number; b: number } {
   if (hour >= 7 && hour < 18) return { r: 255, g: 255, b: 255 };
   if (hour >= 5 && hour < 7) {
+    // Dawn: cool night blue -> warm golden-rose sunrise
     const t = (hour - 5) / 2;
-    return { 
-      r: Math.round(60 + 40 * t), 
-      g: Math.round(40 + 30 * t), 
-      b: Math.round(70 + 20 * t) 
+    const smooth = t * t * (3 - 2 * t);
+    return {
+      r: Math.round(22 + 118 * smooth),
+      g: Math.round(30 + 52 * smooth),
+      b: Math.round(62 + 18 * smooth),
     };
   }
   if (hour >= 18 && hour < 20) {
+    // Dusk: warm golden sunset -> deep twilight blue
     const t = (hour - 18) / 2;
-    return { 
-      r: Math.round(100 - 40 * t), 
-      g: Math.round(70 - 30 * t), 
-      b: Math.round(90 - 20 * t) 
+    const smooth = t * t * (3 - 2 * t);
+    return {
+      r: Math.round(145 - 125 * smooth),
+      g: Math.round(78 - 48 * smooth),
+      b: Math.round(65 - 5 * smooth),
     };
   }
-  return { r: 20, g: 30, b: 60 }; // Night
+  return { r: 18, g: 28, b: 58 }; // Deep night blue
 }
 
 /**
@@ -170,6 +267,7 @@ export function collectLightSources(
 
 /**
  * Draw light cutouts to remove darkness around light sources
+ * Uses cached offscreen radial glow sprites for high performance
  */
 export function drawLightCutouts(
   ctx: CanvasRenderingContext2D,
@@ -177,128 +275,114 @@ export function drawLightCutouts(
   lightIntensity: number,
   isMobile: boolean
 ): void {
+  const roadSprite = getGlowSprite('cutout_road', 64, WHITE_CUTOUT_ROAD_STOPS);
+  const windowSprite = getGlowSprite('cutout_window', 32, WHITE_CUTOUT_WINDOW_STOPS);
+  const groundSprite = getGlowSprite('cutout_ground', 64, WHITE_CUTOUT_GROUND_STOPS);
+
+  if (!roadSprite || !windowSprite || !groundSprite) return;
+
+  const prevAlpha = ctx.globalAlpha;
+
   for (const light of lightCutouts) {
     const { screenX, screenY } = gridToScreen(light.x, light.y, 0, 0);
     const tileCenterX = screenX + TILE_WIDTH / 2;
     const tileCenterY = screenY + TILE_HEIGHT / 2;
-    
+
     if (light.type === 'road') {
       const lightRadius = 28;
-      const gradient = ctx.createRadialGradient(tileCenterX, tileCenterY, 0, tileCenterX, tileCenterY, lightRadius);
-      gradient.addColorStop(0, `rgba(255, 255, 255, ${0.75 * lightIntensity})`);
-      gradient.addColorStop(0.4, `rgba(255, 255, 255, ${0.4 * lightIntensity})`);
-      gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = gradient;
-      ctx.beginPath();
-      ctx.arc(tileCenterX, tileCenterY, lightRadius, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.globalAlpha = lightIntensity;
+      ctx.drawImage(
+        roadSprite,
+        tileCenterX - lightRadius,
+        tileCenterY - lightRadius,
+        lightRadius * 2,
+        lightRadius * 2
+      );
     } else if (light.type === 'building' && light.buildingType && light.seed !== undefined) {
       const buildingType = light.buildingType;
       const isResidential = RESIDENTIAL_BUILDING_TYPES.has(buildingType);
       const isCommercial = COMMERCIAL_BUILDING_TYPES.has(buildingType);
       const glowStrength = isCommercial ? 0.9 : isResidential ? 0.65 : 0.75;
-      
+
       // PERF: On mobile, skip individual window lights - just use ground glow
       if (!isMobile) {
-        // Draw window lights
         let numWindows = 2;
         if (buildingType.includes('medium') || buildingType.includes('low')) numWindows = 3;
         if (buildingType.includes('high') || buildingType === 'mall') numWindows = 5;
         if (buildingType === 'mansion' || buildingType === 'office_high') numWindows = 4;
-        
-        const windowSize = 5;
+
+        const windowRadius = 12.5;
         const buildingHeight = -18;
-        
+        ctx.globalAlpha = glowStrength * lightIntensity;
+
         for (let i = 0; i < numWindows; i++) {
           const isLit = pseudoRandom(light.seed, i) < (isResidential ? 0.55 : 0.75);
           if (!isLit) continue;
-          
+
           const wx = tileCenterX + (pseudoRandom(light.seed, i + 10) - 0.5) * 22;
           const wy = tileCenterY + buildingHeight + (pseudoRandom(light.seed, i + 20) - 0.5) * 16;
-          
-          const gradient = ctx.createRadialGradient(wx, wy, 0, wx, wy, windowSize * 2.5);
-          gradient.addColorStop(0, `rgba(255, 255, 255, ${glowStrength * lightIntensity})`);
-          gradient.addColorStop(0.5, `rgba(255, 255, 255, ${glowStrength * 0.4 * lightIntensity})`);
-          gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
-          ctx.fillStyle = gradient;
-          ctx.beginPath();
-          ctx.arc(wx, wy, windowSize * 2.5, 0, Math.PI * 2);
-          ctx.fill();
+
+          ctx.drawImage(
+            windowSprite,
+            wx - windowRadius,
+            wy - windowRadius,
+            windowRadius * 2,
+            windowRadius * 2
+          );
         }
       }
-      
-      // Ground glow (on mobile, use a simpler/stronger single gradient)
-      const groundGlowRadius = isMobile ? TILE_WIDTH * 0.5 : TILE_WIDTH * 0.6;
+
+      // Ground glow (squashed vertically to match isometric diamond)
+      const groundGlowRadiusX = isMobile ? TILE_WIDTH * 0.5 : TILE_WIDTH * 0.6;
+      const groundGlowRadiusY = TILE_HEIGHT / 2.5;
       const groundGlowAlpha = isMobile ? 0.4 : 0.28;
-      const groundGlow = ctx.createRadialGradient(
-        tileCenterX, tileCenterY + TILE_HEIGHT / 4, 0,
-        tileCenterX, tileCenterY + TILE_HEIGHT / 4, groundGlowRadius
+      ctx.globalAlpha = groundGlowAlpha * lightIntensity;
+      ctx.drawImage(
+        groundSprite,
+        tileCenterX - groundGlowRadiusX,
+        tileCenterY + TILE_HEIGHT / 4 - groundGlowRadiusY,
+        groundGlowRadiusX * 2,
+        groundGlowRadiusY * 2
       );
-      groundGlow.addColorStop(0, `rgba(255, 255, 255, ${groundGlowAlpha * lightIntensity})`);
-      groundGlow.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = groundGlow;
-      ctx.beginPath();
-      ctx.ellipse(tileCenterX, tileCenterY + TILE_HEIGHT / 4, groundGlowRadius, TILE_HEIGHT / 2.5, 0, 0, Math.PI * 2);
-      ctx.fill();
     }
   }
+
+  ctx.globalAlpha = prevAlpha;
 }
 
 /**
  * Draw colored glows for special buildings (hospitals, fire stations, etc.)
+ * Uses cached offscreen radial glow sprites for high performance
  */
 export function drawColoredGlows(
   ctx: CanvasRenderingContext2D,
   coloredGlows: ColoredGlow[],
   lightIntensity: number
 ): void {
+  const roadGlowSprite = getGlowSprite('glow_road', 48, ROAD_WARM_GLOW_STOPS);
+  const prevAlpha = ctx.globalAlpha;
+  ctx.globalAlpha = lightIntensity;
+
   for (const glow of coloredGlows) {
     const { screenX, screenY } = gridToScreen(glow.x, glow.y, 0, 0);
     const tileCenterX = screenX + TILE_WIDTH / 2;
     const tileCenterY = screenY + TILE_HEIGHT / 2;
-    
+
     if (glow.type === 'road') {
-      const gradient = ctx.createRadialGradient(tileCenterX, tileCenterY, 0, tileCenterX, tileCenterY, 20);
-      gradient.addColorStop(0, `rgba(255, 210, 130, ${0.3 * lightIntensity})`);
-      gradient.addColorStop(0.5, `rgba(255, 190, 100, ${0.15 * lightIntensity})`);
-      gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = gradient;
-      ctx.beginPath();
-      ctx.arc(tileCenterX, tileCenterY, 20, 0, Math.PI * 2);
-      ctx.fill();
+      if (!roadGlowSprite) continue;
+      const r = 21;
+      ctx.drawImage(roadGlowSprite, tileCenterX - r, tileCenterY - r, r * 2, r * 2);
     } else {
-      let glowColor: { r: number; g: number; b: number } | null = null;
-      let glowRadius = 20;
-      
-      if (glow.type === 'hospital') {
-        glowColor = { r: 255, g: 80, b: 80 };
-        glowRadius = 25;
-      } else if (glow.type === 'fire_station') {
-        glowColor = { r: 255, g: 100, b: 50 };
-        glowRadius = 22;
-      } else if (glow.type === 'police_station') {
-        glowColor = { r: 60, g: 140, b: 255 };
-        glowRadius = 22;
-      } else if (glow.type === 'power_plant') {
-        glowColor = { r: 255, g: 200, b: 50 };
-        glowRadius = 30;
-      }
-      
-      if (glowColor) {
-        const gradient = ctx.createRadialGradient(
-          tileCenterX, tileCenterY - 15, 0,
-          tileCenterX, tileCenterY - 15, glowRadius
-        );
-        gradient.addColorStop(0, `rgba(${glowColor.r}, ${glowColor.g}, ${glowColor.b}, ${0.55 * lightIntensity})`);
-        gradient.addColorStop(0.5, `rgba(${glowColor.r}, ${glowColor.g}, ${glowColor.b}, ${0.25 * lightIntensity})`);
-        gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = gradient;
-        ctx.beginPath();
-        ctx.arc(tileCenterX, tileCenterY - 15, glowRadius, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      const cfg = SPECIAL_GLOW_CONFIG[glow.type];
+      if (!cfg) continue;
+      const sprite = getGlowSprite(`glow_${glow.type}`, 64, cfg.stops);
+      if (!sprite) continue;
+      const r = cfg.radius;
+      ctx.drawImage(sprite, tileCenterX - r, tileCenterY - 15 - r, r * 2, r * 2);
     }
   }
+
+  ctx.globalAlpha = prevAlpha;
 }
 
 // ============================================================================

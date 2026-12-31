@@ -34,18 +34,17 @@ function filterBackgroundColor(img: HTMLImageElement): HTMLCanvasElement {
   const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const data = imageData.data;
   
+  const bgR = BACKGROUND_COLOR.r;
+  const bgG = BACKGROUND_COLOR.g;
+  const bgB = BACKGROUND_COLOR.b;
+  const thresholdSq = COLOR_THRESHOLD * COLOR_THRESHOLD;
+
   for (let i = 0; i < data.length; i += 4) {
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-    
-    const distance = Math.sqrt(
-      Math.pow(r - BACKGROUND_COLOR.r, 2) +
-      Math.pow(g - BACKGROUND_COLOR.g, 2) +
-      Math.pow(b - BACKGROUND_COLOR.b, 2)
-    );
-    
-    if (distance <= COLOR_THRESHOLD) {
+    if (data[i + 3] === 0) continue;
+    const dr = data[i] - bgR;
+    const dg = data[i + 1] - bgG;
+    const db = data[i + 2] - bgB;
+    if (dr * dr + dg * dg + db * db <= thresholdSq) {
       data[i + 3] = 0; // Make transparent
     }
   }

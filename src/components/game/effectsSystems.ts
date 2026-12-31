@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { Firework, FactorySmog, Cloud, CloudPuff, CloudType, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
 import { BuildingType } from '@/types/game';
 import {
@@ -968,9 +968,34 @@ export function useEffectsSystems(
     ctx.fill();
   };
 
-  // Draw clouds - distinct rendering per cloud type for climate diversity
+  // Cached offscreen radial puff sprites (avoids hundreds of createRadialGradient calls per frame)
+  const puffSpriteCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const getPuffSprite = useCallback((key: string, stops: [number, string][]): HTMLCanvasElement | null => {
+    const cache = puffSpriteCacheRef.current;
+    const cached = cache.get(key);
+    if (cached) return cached;
+    if (typeof document === 'undefined') return null;
+
+    const size = 96;
+    const half = size / 2;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const gctx = c.getContext('2d');
+    if (!gctx) return null;
+
+    const gradient = gctx.createRadialGradient(half, half, 0, half, half, half);
+    for (const [pos, color] of stops) gradient.addColorStop(pos, color);
+    gctx.fillStyle = gradient;
+    gctx.fillRect(0, 0, size, size);
+
+    cache.set(key, c);
+    return c;
+  }, []);
+
+  // Draw clouds - distinct rendering per cloud type for climate diversity (cached sprite blits)
   const drawClouds = useCallback((ctx: CanvasRenderingContext2D, currentHour: number) => {
-    const { offset: currentOffset, zoom: currentZoom, canvasSize } = worldStateRef.current;
+    const { offset: currentOffset, zoom: currentZoom } = worldStateRef.current;
     const canvas = ctx.canvas;
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     
@@ -988,10 +1013,11 @@ export function useEffectsSystems(
       zoomOpacity = 1 - (currentZoom - CLOUD_MAX_ZOOM) / (CLOUD_FADE_ZOOM - CLOUD_MAX_ZOOM);
     }
     
-    // Night opacity modifier
+    // Night opacity modifier + warm golden-hour tint during dawn/dusk
     const isNight = currentHour >= 20 || currentHour < 6;
     const isDusk = currentHour >= 18 && currentHour < 20;
     const isDawn = currentHour >= 6 && currentHour < 8;
+    const isGoldenHour = (currentHour >= 5.5 && currentHour < 7.5) || (currentHour >= 17.5 && currentHour < 19.5);
     let nightMult = 1.0;
     if (isNight) nightMult = CLOUD_NIGHT_OPACITY_MULT;
     else if (isDusk) nightMult = 1.0 - (1.0 - CLOUD_NIGHT_OPACITY_MULT) * ((currentHour - 18) / 2);
@@ -1016,15 +1042,14 @@ export function useEffectsSystems(
     let totalCloudArea = 0;
     for (const cloud of sortedClouds) {
       if (cloud.x < viewLeft || cloud.x > viewRight || cloud.y < viewTop || cloud.y > viewBottom) continue;
-      // Approximate each cloud's footprint: max puff extent squared (puffs overlap so we undercount)
       let maxExtent = 0;
       for (const puff of cloud.puffs) {
         const rx = puff.size * cloud.scale * (puff.stretchX ?? 1);
         const ry = puff.size * cloud.scale * (puff.stretchY ?? 1);
-        const extent = Math.sqrt(puff.offsetX * puff.offsetX + puff.offsetY * puff.offsetY) + Math.max(rx, ry);
+        const extent = Math.hypot(puff.offsetX, puff.offsetY) + Math.max(rx, ry);
         if (extent > maxExtent) maxExtent = extent;
       }
-      totalCloudArea += Math.PI * maxExtent * maxExtent; // circular footprint
+      totalCloudArea += Math.PI * maxExtent * maxExtent;
     }
     const coverage = viewportArea > 0 ? totalCloudArea / viewportArea : 0;
     let coverageOpacity = 1;
@@ -1032,55 +1057,70 @@ export function useEffectsSystems(
       const fadeRange = CLOUD_COVERAGE_FADE_END - CLOUD_MAX_COVERAGE;
       coverageOpacity = Math.max(0, 1 - (coverage - CLOUD_MAX_COVERAGE) / fadeRange);
     }
+
+    const shadowSprite = getPuffSprite('shadow', [
+      [0, 'rgba(155, 165, 185, 1)'],
+      [0.5, 'rgba(175, 182, 198, 0.5)'],
+      [1, 'rgba(190, 195, 208, 0)'],
+    ]);
+    const goldenSprite = isGoldenHour
+      ? getPuffSprite('golden', [
+          [0, 'rgba(255, 200, 145, 0.35)'],
+          [0.55, 'rgba(255, 175, 125, 0.16)'],
+          [1, 'rgba(255, 160, 115, 0)'],
+        ])
+      : null;
+
+    const prevAlpha = ctx.globalAlpha;
     
     for (const cloud of sortedClouds) {
       if (cloud.x < viewLeft || cloud.x > viewRight || cloud.y < viewTop || cloud.y > viewBottom) continue;
       
       const finalOpacity = cloud.opacity * nightMult * zoomOpacity * coverageOpacity;
       
-      // Draw each puff with type-specific colors and shape
-      for (const puff of cloud.puffs) {
-        const puffX = cloud.x + puff.offsetX * cloud.scale;
-        const puffY = cloud.y + puff.offsetY * cloud.scale;
-        const puffSize = puff.size * cloud.scale;
-        const puffOpacity = finalOpacity * puff.opacity;
-        const stretchX = puff.stretchX ?? 1;
-        const stretchY = puff.stretchY ?? 1;
-        const maxRadius = Math.max(puffSize * stretchX, puffSize * stretchY);
-        
-        if (puffOpacity <= 0.01) continue;
-        
-        const stops = getCloudGradientStops(cloud.cloudType, puff.portion, puffOpacity);
-        const gradient = ctx.createRadialGradient(puffX, puffY, 0, puffX, puffY, maxRadius);
-        for (const [pos, color] of stops) gradient.addColorStop(pos, color);
-        
-        drawPuff(ctx, puffX, puffY, puffSize, stretchX, stretchY, gradient);
-      }
-      
-      // Shadow/depth (skip for cirrus - too wispy; reduce for stratus)
+      // Draw shadow/depth behind cloud body using cached sprite
       const shadowMult = cloud.cloudType === 'cirrus' ? 0 : cloud.cloudType === 'stratus' ? 0.1 : 0.15;
-      if (shadowMult > 0) {
+      if (shadowMult > 0 && shadowSprite) {
         const shadowY = cloud.y + 8 * cloud.scale;
         for (const puff of cloud.puffs) {
-          const puffX = cloud.x + puff.offsetX * cloud.scale;
-          const puffY = shadowY + puff.offsetY * cloud.scale;
-          const puffSize = puff.size * cloud.scale * 0.9;
-          const stretchX = puff.stretchX ?? 1;
-          const stretchY = puff.stretchY ?? 1;
           const shadowOpacity = finalOpacity * puff.opacity * shadowMult;
           if (shadowOpacity <= 0.01) continue;
-          
-          const grad = ctx.createRadialGradient(puffX, puffY, 0, puffX, puffY, puffSize * Math.max(stretchX, stretchY));
-          grad.addColorStop(0, `rgba(160, 168, 185, ${shadowOpacity})`);
-          grad.addColorStop(0.5, `rgba(175, 182, 198, ${shadowOpacity * 0.5})`);
-          grad.addColorStop(1, `rgba(190, 195, 208, 0)`);
-          drawPuff(ctx, puffX, puffY, puffSize, stretchX, stretchY, grad);
+          const puffX = cloud.x + puff.offsetX * cloud.scale;
+          const puffY = shadowY + puff.offsetY * cloud.scale;
+          const rx = puff.size * cloud.scale * 0.9 * (puff.stretchX ?? 1);
+          const ry = puff.size * cloud.scale * 0.9 * (puff.stretchY ?? 1);
+          ctx.globalAlpha = shadowOpacity;
+          ctx.drawImage(shadowSprite, puffX - rx, puffY - ry, rx * 2, ry * 2);
+        }
+      }
+
+      // Draw each puff with cached type-specific sprite
+      for (const puff of cloud.puffs) {
+        const puffOpacity = finalOpacity * puff.opacity;
+        if (puffOpacity <= 0.01) continue;
+        
+        const spriteKey = `${cloud.cloudType}_${puff.portion ?? 'top'}`;
+        const sprite = getPuffSprite(spriteKey, getCloudGradientStops(cloud.cloudType, puff.portion, 1));
+        if (!sprite) continue;
+
+        const puffX = cloud.x + puff.offsetX * cloud.scale;
+        const puffY = cloud.y + puff.offsetY * cloud.scale;
+        const rx = puff.size * cloud.scale * (puff.stretchX ?? 1);
+        const ry = puff.size * cloud.scale * (puff.stretchY ?? 1);
+
+        ctx.globalAlpha = puffOpacity;
+        ctx.drawImage(sprite, puffX - rx, puffY - ry, rx * 2, ry * 2);
+
+        if (goldenSprite) {
+          ctx.globalAlpha = puffOpacity * 0.65;
+          ctx.drawImage(goldenSprite, puffX - rx, puffY - ry, rx * 2, ry * 2);
         }
       }
     }
-    
+
+    ctx.globalAlpha = prevAlpha;
     ctx.restore();
-  }, [worldStateRef, cloudsRef]);
+  }, [worldStateRef, cloudsRef, getPuffSprite]);
 
   return {
     updateFireworks,

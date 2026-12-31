@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { Barge, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
+import { drawGlowSprite } from './glowSprite';
 import {
   BARGE_COLORS,
   BARGE_MIN_ZOOM,
@@ -486,51 +487,39 @@ export function useBargeSystem(
       ctx.lineTo(-13, -12);
       ctx.stroke();
       
-      // Navigation lights at night
+      // Navigation lights at night (cached radial glow sprites instead of expensive shadowBlur)
       const isNight = visualHour >= 20 || visualHour < 6;
       if (isNight) {
+        if (!isMobile) {
+          drawGlowSprite(ctx, -13, -13, 8, 255, 255, 204, 0.85);
+          drawGlowSprite(ctx, -15, 8, 5.5, 255, 45, 45, 0.75);
+          drawGlowSprite(ctx, -15, -8, 5.5, 45, 255, 65, 0.75);
+          drawGlowSprite(ctx, -20, 0, 4.5, 255, 255, 255, 0.7);
+        }
+
         // White masthead light
         ctx.fillStyle = '#ffffff';
-        // PERF: Skip shadowBlur on mobile - very expensive
-        if (!isMobile) {
-          ctx.shadowColor = '#ffffcc';
-          ctx.shadowBlur = 15;
-        }
         ctx.beginPath();
         ctx.arc(-13, -13, isMobile ? 1.8 : 1.2, 0, Math.PI * 2);
         ctx.fill();
         
         // Red port light (left side)
         ctx.fillStyle = '#ff3333';
-        if (!isMobile) {
-          ctx.shadowColor = '#ff0000';
-          ctx.shadowBlur = 10;
-        }
         ctx.beginPath();
         ctx.arc(-15, 8, isMobile ? 1.2 : 0.8, 0, Math.PI * 2);
         ctx.fill();
         
         // Green starboard light (right side)
         ctx.fillStyle = '#33ff33';
-        if (!isMobile) {
-          ctx.shadowColor = '#00ff00';
-          ctx.shadowBlur = 10;
-        }
         ctx.beginPath();
         ctx.arc(-15, -8, isMobile ? 1.2 : 0.8, 0, Math.PI * 2);
         ctx.fill();
         
         // Stern light (white)
         ctx.fillStyle = '#ffffff';
-        if (!isMobile) {
-          ctx.shadowColor = '#ffffff';
-          ctx.shadowBlur = 8;
-        }
         ctx.beginPath();
         ctx.arc(-20, 0, isMobile ? 1 : 0.6, 0, Math.PI * 2);
         ctx.fill();
-        
-        ctx.shadowBlur = 0;
       }
       
       ctx.restore();

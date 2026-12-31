@@ -5,6 +5,7 @@
 
 import { Tile } from '@/types/game';
 import { Train, TrainCarriage, CarriageType, TrainType, CarDirection, TILE_WIDTH, TILE_HEIGHT, TrainSmokeParticle } from './types';
+import { drawGlowSprite } from './glowSprite';
 import {
   DIRECTION_META,
   OPPOSITE_DIRECTION,
@@ -1260,43 +1261,26 @@ function drawLocomotive(ctx: CanvasRenderingContext2D, color: string, scale: num
       ctx.arc(len * 0.55, 0, wid * 0.25 * glowMultiplier, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      // Large outer glow - very bright and wide (with randomness)
-      ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = 40 * scale * glowMultiplier;
-      ctx.fillStyle = '#ffffcc';
-      ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.35 * glowMultiplier, 0, Math.PI * 2);
-      ctx.fill();
-      
-      // Medium glow layer (with randomness)
-      ctx.shadowBlur = 30 * scale * glowMultiplier;
-      ctx.fillStyle = '#ffffaa';
-      ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.28 * glowMultiplier, 0, Math.PI * 2);
-      ctx.fill();
-      
-      // Bright inner core (with randomness)
-      ctx.shadowBlur = 15 * scale * glowMultiplier;
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.2 * glowMultiplier, 0, Math.PI * 2);
-      ctx.fill();
+      // Cached radial glow layers replace expensive shadowBlur (up to 40px)
+      const hx = len * 0.55;
+      drawGlowSprite(ctx, hx, 0, Math.max(wid * 1.9, 14 * scale) * glowMultiplier, 255, 255, 204, 0.85);
+      drawGlowSprite(ctx, hx, 0, Math.max(wid * 1.15, 8 * scale) * glowMultiplier, 255, 255, 175, 0.9);
+      drawGlowSprite(ctx, hx, 0, Math.max(wid * 0.65, 4 * scale) * glowMultiplier, 255, 255, 255, 0.95);
       
       // Intense white center (with randomness)
-      ctx.shadowBlur = 0;
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.12 * glowMultiplier, 0, Math.PI * 2);
+      ctx.arc(hx, 0, wid * 0.14 * glowMultiplier, 0, Math.PI * 2);
       ctx.fill();
       
       // Bright light beam extending forward - more visible (with randomness)
       ctx.globalAlpha = 0.5 * opacityMultiplier;
       ctx.fillStyle = '#ffffcc';
       ctx.beginPath();
-      ctx.moveTo(len * 0.55, -wid * 0.25 * beamWidthMultiplier);
-      ctx.lineTo(len * 0.55 + len * 1.2 * beamLengthMultiplier, -wid * 0.8 * beamWidthMultiplier);
-      ctx.lineTo(len * 0.55 + len * 1.2 * beamLengthMultiplier, wid * 0.8 * beamWidthMultiplier);
-      ctx.lineTo(len * 0.55, wid * 0.25 * beamWidthMultiplier);
+      ctx.moveTo(hx, -wid * 0.25 * beamWidthMultiplier);
+      ctx.lineTo(hx + len * 1.2 * beamLengthMultiplier, -wid * 0.8 * beamWidthMultiplier);
+      ctx.lineTo(hx + len * 1.2 * beamLengthMultiplier, wid * 0.8 * beamWidthMultiplier);
+      ctx.lineTo(hx, wid * 0.25 * beamWidthMultiplier);
       ctx.closePath();
       ctx.fill();
       

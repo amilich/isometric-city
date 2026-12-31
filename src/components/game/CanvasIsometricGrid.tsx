@@ -61,7 +61,7 @@ import {
 } from '@/components/game/overlays';
 import { SERVICE_CONFIG, SERVICE_RANGE_INCREASE_PER_LEVEL } from '@/lib/simulation';
 import { drawPlaceholderBuilding } from '@/components/game/placeholders';
-import { loadImage, loadSpriteImage, onImageLoaded, getCachedImage } from '@/components/game/imageLoader';
+import { loadImage, loadSpriteImage, onImageLoaded, getCachedImage, getCachedSprite } from '@/components/game/imageLoader';
 import { TileInfoPanel } from '@/components/game/panels';
 import {
   findMarinasAndPiers,
@@ -861,63 +861,48 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   }, []);
   
   // Load sprite sheets on mount and when sprite pack changes
-  // This now runs in background - rendering starts immediately with placeholders
+  // Progressive sequential loading keeps the main thread responsive and avoids startup freezes
   useEffect(() => {
-    // Load images progressively - each will trigger a re-render when ready
-    // Priority: main sprite sheet first, then water, then secondary sheets
-    
-    // High priority - main sprite sheet
+    let cancelled = false;
+
+    // High priority - main sprite sheet and water texture in parallel
     loadSpriteImage(currentSpritePack.src, true).catch(console.error);
-    
-    // High priority - water texture
     loadImage(WATER_ASSET_PATH).catch(console.error);
-    
-    // Medium priority - load secondary sheets after a small delay
-    // This allows the main content to render first
-    const loadSecondarySheets = () => {
-      if (currentSpritePack.constructionSrc) {
-        loadSpriteImage(currentSpritePack.constructionSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.abandonedSrc) {
-        loadSpriteImage(currentSpritePack.abandonedSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.denseSrc) {
-        loadSpriteImage(currentSpritePack.denseSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.parksSrc) {
-        loadSpriteImage(currentSpritePack.parksSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.parksConstructionSrc) {
-        loadSpriteImage(currentSpritePack.parksConstructionSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.farmsSrc) {
-        loadSpriteImage(currentSpritePack.farmsSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.shopsSrc) {
-        loadSpriteImage(currentSpritePack.shopsSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.stationsSrc) {
-        loadSpriteImage(currentSpritePack.stationsSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.modernSrc) {
-        loadSpriteImage(currentSpritePack.modernSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.servicesSrc) {
-        loadSpriteImage(currentSpritePack.servicesSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.infrastructureSrc) {
-        loadSpriteImage(currentSpritePack.infrastructureSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.mansionsSrc) {
-        loadSpriteImage(currentSpritePack.mansionsSrc, true).catch(console.error);
-      }
-      // Load airplane sprite sheet (always loaded, not dependent on sprite pack)
-      loadSpriteImage(AIRPLANE_SPRITE_SRC, false).catch(console.error);
+
+    // Secondary sheets queued sequentially with a short yield between each sheet
+    const secondaryQueue: Array<{ src: string; filter: boolean }> = [];
+    if (currentSpritePack.constructionSrc) secondaryQueue.push({ src: currentSpritePack.constructionSrc, filter: true });
+    if (currentSpritePack.abandonedSrc) secondaryQueue.push({ src: currentSpritePack.abandonedSrc, filter: true });
+    if (currentSpritePack.denseSrc) secondaryQueue.push({ src: currentSpritePack.denseSrc, filter: true });
+    if (currentSpritePack.parksSrc) secondaryQueue.push({ src: currentSpritePack.parksSrc, filter: true });
+    if (currentSpritePack.parksConstructionSrc) secondaryQueue.push({ src: currentSpritePack.parksConstructionSrc, filter: true });
+    if (currentSpritePack.farmsSrc) secondaryQueue.push({ src: currentSpritePack.farmsSrc, filter: true });
+    if (currentSpritePack.shopsSrc) secondaryQueue.push({ src: currentSpritePack.shopsSrc, filter: true });
+    if (currentSpritePack.stationsSrc) secondaryQueue.push({ src: currentSpritePack.stationsSrc, filter: true });
+    if (currentSpritePack.modernSrc) secondaryQueue.push({ src: currentSpritePack.modernSrc, filter: true });
+    if (currentSpritePack.servicesSrc) secondaryQueue.push({ src: currentSpritePack.servicesSrc, filter: true });
+    if (currentSpritePack.infrastructureSrc) secondaryQueue.push({ src: currentSpritePack.infrastructureSrc, filter: true });
+    if (currentSpritePack.mansionsSrc) secondaryQueue.push({ src: currentSpritePack.mansionsSrc, filter: true });
+    // Airplane sprite sheet (no background filter needed)
+    secondaryQueue.push({ src: AIRPLANE_SPRITE_SRC, filter: false });
+
+    const loadNext = (index: number) => {
+      if (cancelled || index >= secondaryQueue.length) return;
+      const item = secondaryQueue[index];
+      loadSpriteImage(item.src, item.filter)
+        .catch(console.error)
+        .finally(() => {
+          if (!cancelled) {
+            setTimeout(() => loadNext(index + 1), 16);
+          }
+        });
     };
-    
-    // Load secondary sheets after 50ms to prioritize first paint
-    const timer = setTimeout(loadSecondarySheets, 50);
-    return () => clearTimeout(timer);
+
+    const timer = setTimeout(() => loadNext(0), 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [currentSpritePack]);
   
   // Building helper functions moved to buildingHelpers.ts
@@ -1544,11 +1529,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           
           // Use extracted utilities to determine sprite source, coords, scale, and offsets
           const spriteSourceInfo = selectSpriteSource(buildingType, tile.building, tile.x, tile.y, activePack);
-          const filteredSpriteSheet = getCachedImage(spriteSourceInfo.source, true) || getCachedImage(spriteSourceInfo.source);
+          const filteredSpriteSheet = getCachedSprite(spriteSourceInfo.source);
           
           if (filteredSpriteSheet) {
-            const sheetWidth = filteredSpriteSheet.naturalWidth || filteredSpriteSheet.width;
-            const sheetHeight = filteredSpriteSheet.naturalHeight || filteredSpriteSheet.height;
+            const sheetWidth = 'naturalWidth' in filteredSpriteSheet ? (filteredSpriteSheet.naturalWidth || filteredSpriteSheet.width) : filteredSpriteSheet.width;
+            const sheetHeight = 'naturalHeight' in filteredSpriteSheet ? (filteredSpriteSheet.naturalHeight || filteredSpriteSheet.height) : filteredSpriteSheet.height;
             
             // Calculate sprite coordinates using extracted utility
             const coords = calculateSpriteCoords(buildingType, spriteSourceInfo, sheetWidth, sheetHeight, activePack);
